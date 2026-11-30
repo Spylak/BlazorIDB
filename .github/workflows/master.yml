@@ -9,18 +9,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout 🛎️
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         
       - name: Setup .NET Core SDK
-        uses: actions/setup-dotnet@v3.0.0
+        uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            7.0.x
-            6.0.x
+          dotnet-version: '10.0.x'
             
       - name: Pack Nuget Package
         run: dotnet pack BlazorIDB/BlazorIDB.csproj       
         
       - name: Publish Nuget Package
-        run: dotnet nuget push "**/*.nupkg" --api-key ${{secrets.NUGET_API_KEY}} --source https://api.nuget.org/v3/index.json
+        run: dotnet nuget push "**/*.nupkg" --api-key ${{secrets.NUGET_API_KEY}} --source https://api.nuget.org/v3/index.json --skip-duplicate
         

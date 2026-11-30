@@ -7,4 +7,5 @@ public enum ErrorCode
     MissingIdProperty = 2,
     EntityNotFound = 3,
     TableNameDoesNotExist = 4,
+    DuplicateId = 5,
 }

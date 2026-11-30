@@ -1,479 +1,303 @@
-﻿using Microsoft.JSInterop;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using Microsoft.JSInterop;
 
 namespace BlazorIDB
 {
-
-    public class IndexedDbFunctions<T> where T : class
+    public class IndexedDbFunctions<[DynamicallyAccessedMembers(IndexedDbModule.JsonSerialized)] T> where T : class
     {
-        private readonly IJSRuntime _jsRuntime;
+        private const string NoEntitiesInTable = "There are no entities in the table.";
+        private const string MissingIdMessage = "Entity type has not Id property.";
+
+        private static readonly PropertyInfo? IdProperty = typeof(T).GetProperty("Id");
+
+        private readonly IndexedDbModule _module;
         private readonly string _tableName;
-        private IJSObjectReference? IndexedDb { get; set; }
+
         public IndexedDbFunctions(IJSRuntime jsRuntime, string tableName)
         {
-            _jsRuntime = jsRuntime;
+            _module = IndexedDbModule.For(jsRuntime);
             _tableName = tableName;
         }
 
-        public async Task<ResponseIDB> AddAsync(T? entity)
+        public Task<ResponseIDB> AddAsync(T? entity)
         {
-            try
-            {
-                if (entity is null)
-                    return new ResponseIDB(false, "Nothing to add",ErrorCode.NullInput);
+            if (entity is null)
+                return Fail("Nothing to add", ErrorCode.NullInput);
 
-                if (entity.GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.",ErrorCode.MissingIdProperty);
-
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName) ?? new List<T>();
-
-                var id = entity.GetType().GetProperty("Id")?.GetValue(entity);
-
-                if(string.IsNullOrWhiteSpace((string?)id))
-                    entity.GetType().GetProperty("Id")?.SetValue(entity, Guid.NewGuid().ToString());
-
-                entities.Add(entity);
-
-                await IndexedDb
-                    .InvokeVoidAsync("postItem", _tableName, entities);
-                
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
+            return AddCoreAsync(new[] { entity });
         }
-        public async Task<ResponseIDB> AddRangeAsync(IEnumerable<T>? entitiesIn)
+
+        public Task<ResponseIDB> AddRangeAsync(IEnumerable<T>? entitiesIn) =>
+            Guard(() => AddRangeCoreAsync(entitiesIn?.ToList()));
+
+        public Task<ResponseIDB> AddRangeAsync(ICollection<T>? entitiesIn) =>
+            Guard(() => AddRangeCoreAsync(entitiesIn?.ToList()));
+
+        public Task<ResponseIDB> UpdateAsync(T? entity)
         {
-            try
+            if (entity is null)
+                return Fail("Entity is null.", ErrorCode.NullInput);
+
+            return Guard(async () =>
             {
-                if (entitiesIn is null)
-                    return new ResponseIDB(false, "Entities are null", ErrorCode.NullInput);
+                if (IdProperty is null)
+                    return Failure(MissingIdMessage, ErrorCode.MissingIdProperty);
 
-                if (entitiesIn.Any())
-                    return new ResponseIDB(false, "Nothing to add", ErrorCode.NullInput);
+                if (!TryGetKey(entity, assignIfMissing: false, out var key))
+                    return Failure("No entity to update in table.", ErrorCode.EntityNotFound);
 
-                if (entitiesIn.First().GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
+                var found = await _module.InvokeAsync<int>("putItems", _tableName, new[] { key }, new[] { entity });
 
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName) ?? new List<T>();
-
-                foreach (var item in entitiesIn)
+                return found switch
                 {
-                    var id = item.GetType().GetProperty("Id")?.GetValue(item);
-
-                    if (string.IsNullOrWhiteSpace((string?)id))
-                        item.GetType().GetProperty("Id")?.SetValue(item, Guid.NewGuid().ToString());
-                }
-
-                entities.AddRange(entitiesIn);
-
-                await IndexedDb
-                    .InvokeVoidAsync("postItem", _tableName, entities);
-
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
+                    < 0 => Failure(NoEntitiesInTable, ErrorCode.EntityNotFound),
+                    0 => Failure("No entity to update in table.", ErrorCode.EntityNotFound),
+                    _ => Success(),
+                };
+            });
         }
-        public async Task<ResponseIDB> AddRangeAsync(ICollection<T>? entitiesIn)
+
+        public Task<ResponseIDB> UpdateRangeAsync(ICollection<T>? entitiesIn) =>
+            Guard(() => UpdateRangeCoreAsync(entitiesIn?.ToList()));
+
+        public Task<ResponseIDB> UpdateRangeAsync(IEnumerable<T>? entitiesIn) =>
+            Guard(() => UpdateRangeCoreAsync(entitiesIn?.ToList()));
+
+        public Task<ResponseIDB<IEnumerable<T>>> GetAllAsync() => Guard<IEnumerable<T>>(async () =>
         {
-            try
+            var entities = await _module.InvokeAsync<List<T>?>("getAll", _tableName);
+
+            if (entities is null || entities.Count == 0)
+                return new ResponseIDB<IEnumerable<T>>(null, false, NoEntitiesInTable, ErrorCode.EntityNotFound);
+
+            return new ResponseIDB<IEnumerable<T>>(entities, true);
+        });
+
+        public Task<ResponseIDB<T>> GetByIdAsync(string? id)
+        {
+            if (id is null)
+                return Task.FromResult(new ResponseIDB<T>(null, false, "Id is null", ErrorCode.NullInput));
+
+            return Guard<T>(async () =>
             {
-                if (entitiesIn is null)
-                    return new ResponseIDB(false, "Entities are null", ErrorCode.NullInput);
+                var entity = await _module.InvokeAsync<T?>("getItem", _tableName, id);
 
-                if (entitiesIn.Count.Equals(0))
-                    return new ResponseIDB(false, "Nothing to add", ErrorCode.NullInput);
+                return entity is null
+                    ? new ResponseIDB<T>(null, false, "No entity with that id.", ErrorCode.EntityNotFound)
+                    : new ResponseIDB<T>(entity, true);
+            });
+        }
 
-                if (entitiesIn.First().GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
+        public Task<ResponseIDB> RemoveAsync(T? entity)
+        {
+            if (entity is null)
+                return Fail("Entity is null", ErrorCode.NullInput);
 
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
+            return Guard(async () =>
+            {
+                if (IdProperty is null)
+                    return Failure(MissingIdMessage, ErrorCode.MissingIdProperty);
 
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName) ?? new List<T>();
+                if (!TryGetKey(entity, assignIfMissing: false, out var key))
+                    return Failure("No entity to remove in table.", ErrorCode.EntityNotFound);
 
-                foreach (var item in entitiesIn)
+                var found = await _module.InvokeAsync<int>("deleteItems", _tableName, new[] { key });
+
+                return found switch
                 {
-                    var id = item.GetType().GetProperty("Id")?.GetValue(item);
-
-                    if (string.IsNullOrWhiteSpace((string?)id))
-                        item.GetType().GetProperty("Id")?.SetValue(item, Guid.NewGuid().ToString());
-                }
-
-                entities.AddRange(entitiesIn);
-
-                await IndexedDb
-                    .InvokeVoidAsync("postItem", _tableName, entities);
-
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
+                    < 0 => Failure(NoEntitiesInTable, ErrorCode.EntityNotFound),
+                    0 => Failure("No entity to remove in table.", ErrorCode.EntityNotFound),
+                    _ => Success(),
+                };
+            });
         }
 
-        public async Task<ResponseIDB> UpdateAsync(T? entity)
+        public Task<ResponseIDB> RemoveRangeAsync(ICollection<T>? entitiesIn) =>
+            Guard(() => RemoveRangeCoreAsync(entitiesIn?.ToList()));
+
+        public Task<ResponseIDB> RemoveRangeAsync(IEnumerable<T>? entitiesIn) =>
+            Guard(() => RemoveRangeCoreAsync(entitiesIn?.ToList()));
+
+        public Task<ResponseIDB> DropTableAsync() => Guard(async () =>
         {
-            try
-            {
-                if (entity is null)
-                    return new ResponseIDB(false, "Entity is null.", ErrorCode.NullInput);
+            await _module.InvokeVoidAsync("dropTable", _tableName);
+            return Success();
+        });
 
-                if (entity.GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
+        private Task<ResponseIDB> AddRangeCoreAsync(List<T>? entities)
+        {
+            if (entities is null)
+                return Fail("Entities are null", ErrorCode.NullInput);
 
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
+            if (entities.Count == 0)
+                return Fail("Nothing to add", ErrorCode.NullInput);
 
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
-
-                if (entities is null)
-                    return new ResponseIDB(false, "There are no entities in the table.", ErrorCode.EntityNotFound);
-
-                var item = entities
-                    .FirstOrDefault(i => object
-                    .Equals(i.GetType().GetProperty("Id")!.GetValue(i),
-                    entity.GetType().GetProperty("Id")!.GetValue(entity)));
-
-                if (item is null)
-                    return new ResponseIDB(false, "No entity to update in table.", ErrorCode.EntityNotFound);
-
-                entities.Remove(item);
-
-                entities.Add(entity);
-
-                await IndexedDb
-                    .InvokeVoidAsync("putItem", _tableName, entities);
-
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
+            return AddCoreAsync(entities);
         }
 
-        public async Task<ResponseIDB> UpdateRangeAsync(ICollection<T>? entitiesIn)
+        private Task<ResponseIDB> AddCoreAsync(IReadOnlyList<T> entities) => Guard(async () =>
         {
-            try
+            if (IdProperty is null)
+                return Failure(MissingIdMessage, ErrorCode.MissingIdProperty);
+
+            var keys = new object[entities.Count];
+            for (var i = 0; i < entities.Count; i++)
             {
-                if (entitiesIn is null)
-                    return new ResponseIDB(false, "Entities are null.", ErrorCode.NullInput);
+                if (entities[i] is null)
+                    return Failure("Entities contain a null entry.", ErrorCode.NullInput);
 
-                if (entitiesIn.Count.Equals(0))
-                    return new ResponseIDB(false, "Nothing to update.", ErrorCode.NullInput);
+                if (!TryGetKey(entities[i], assignIfMissing: true, out var key))
+                    return Failure("Entity Id is null.", ErrorCode.NullInput);
 
-                if (entitiesIn.First().GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
+                keys[i] = key;
+            }
 
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
+            var duplicate = await _module.InvokeAsync<string?>("addItems", _tableName, keys, entities);
 
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
+            return duplicate is null
+                ? Success()
+                : Failure($"An entity with Id '{duplicate}' already exists in the table.", ErrorCode.DuplicateId);
+        });
 
-                if (entities is null)
-                    return new ResponseIDB(false, "There are no entities in the table.", ErrorCode.EntityNotFound);
+        private Task<ResponseIDB> UpdateRangeCoreAsync(List<T>? entities)
+        {
+            if (entities is null)
+                return Fail("Entities are null.", ErrorCode.NullInput);
 
-                foreach (var itm in entitiesIn)
+            if (entities.Count == 0)
+                return Fail("Nothing to update.", ErrorCode.NullInput);
+
+            return Guard(async () =>
+            {
+                if (IdProperty is null)
+                    return Failure(MissingIdMessage, ErrorCode.MissingIdProperty);
+
+                var keys = new List<object>(entities.Count);
+                var matched = new List<T>(entities.Count);
+                foreach (var entity in entities)
                 {
-                    var item = entities.FirstOrDefault(i => object
-                    .Equals(i.GetType().GetProperty("Id")!.GetValue(i),
-                    itm.GetType().GetProperty("Id")!.GetValue(itm)));
-
-                    if (item is not null)
+                    if (entity is not null && TryGetKey(entity, assignIfMissing: false, out var key))
                     {
-                        entities.Remove(item);
-                        entities.Add(itm);
+                        keys.Add(key);
+                        matched.Add(entity);
                     }
                 }
 
-                await IndexedDb
-                    .InvokeVoidAsync("putItem", _tableName, entities);
+                var found = await _module.InvokeAsync<int>("putItems", _tableName, keys, matched);
 
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
+                return found < 0 ? Failure(NoEntitiesInTable, ErrorCode.EntityNotFound) : Success();
+            });
         }
-        public async Task<ResponseIDB> UpdateRangeAsync(IEnumerable<T>? entitiesIn)
+
+        private Task<ResponseIDB> RemoveRangeCoreAsync(List<T>? entities)
         {
-            try
+            if (entities is null)
+                return Fail("Entities are null", ErrorCode.NullInput);
+
+            if (entities.Count == 0)
+                return Fail("Nothing to remove", ErrorCode.NullInput);
+
+            return Guard(async () =>
             {
-                if (entitiesIn is null)
-                    return new ResponseIDB(false, "Entities are null.", ErrorCode.NullInput);
+                if (IdProperty is null)
+                    return Failure(MissingIdMessage, ErrorCode.MissingIdProperty);
 
-                if (!entitiesIn.Any())
-                    return new ResponseIDB(false, "Nothing to update.", ErrorCode.NullInput);
-
-                if (entitiesIn.First().GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
-
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
-
-                if (entities is null)
-                    return new ResponseIDB(false, "There are no entities in the table.", ErrorCode.EntityNotFound);
-
-                foreach (var itm in entitiesIn)
+                var keys = new List<object>(entities.Count);
+                foreach (var entity in entities)
                 {
-                    var item = entities.FirstOrDefault(i => object
-                    .Equals(i.GetType().GetProperty("Id")!.GetValue(i),
-                    itm.GetType().GetProperty("Id")!.GetValue(itm)));
-
-                    if (item is not null)
-                    {
-                        entities.Remove(item);
-                        entities.Add(itm);
-                    }
+                    if (entity is not null && TryGetKey(entity, assignIfMissing: false, out var key))
+                        keys.Add(key);
                 }
 
-                await IndexedDb
-                    .InvokeVoidAsync("putItem", _tableName, entities);
+                var found = await _module.InvokeAsync<int>("deleteItems", _tableName, keys);
 
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
+                return found < 0 ? Failure(NoEntitiesInTable, ErrorCode.EntityNotFound) : Success();
+            });
         }
 
-        public async Task<ResponseIDB<IEnumerable<T>>> GetAllAsync()
+        /// <summary>
+        /// Reads the entity's Id as an IndexedDB key. String and Guid Ids that are empty get a new
+        /// Guid when <paramref name="assignIfMissing"/> is set; other Id types (int, long, ...) are
+        /// used as they are.
+        /// </summary>
+        private static bool TryGetKey(T entity, bool assignIfMissing, [NotNullWhen(true)] out object? key)
         {
-            try
+            var property = IdProperty!;
+            var value = property.GetValue(entity);
+            var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+
+            if (type == typeof(string))
             {
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
-
-                if (entities is null)
-                    return new ResponseIDB<IEnumerable<T>>(null, false, "There are no entities in the table.", ErrorCode.EntityNotFound);
-
-                return new ResponseIDB<IEnumerable<T>>(entities, true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB<IEnumerable<T>>(null, false, ex.Message, ErrorCode.ExceptionError);
-            }
-        }
-
-        public async Task<ResponseIDB<T>> GetByIdAsync(string? id)
-        {
-            try
-            {
-                if (id is null)
-                    return new ResponseIDB<T>(null, false, "Id is null", ErrorCode.NullInput);
-
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
-
-                if (entities is null)
-                    return new ResponseIDB<T>(null, false, "There are no entities in the table.", ErrorCode.EntityNotFound);
-
-                var item = entities
-                    .FirstOrDefault(i => object
-                        .Equals(i.GetType().GetProperty("Id")?.GetValue(i), id));
-
-                if (item is null)
-                    return new ResponseIDB<T>(null, false, "No entity with that id.", ErrorCode.EntityNotFound);
-
-                return new ResponseIDB<T>(item, true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB<T>(null,false, ex.Message, ErrorCode.ExceptionError);
-            }
-        }
-
-        public async Task<ResponseIDB> RemoveAsync(T? entity)
-        {
-            try
-            {
-                if (entity is null)
-                    return new ResponseIDB(false, "Entity is null", ErrorCode.NullInput);
-
-                if (entity.GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
-
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
-
-                if (entities is null)
-                    return new ResponseIDB(false, "There are no entities in the table.", ErrorCode.EntityNotFound);
-
-                var item = entities
-                    .FirstOrDefault(i => object.Equals(i.GetType().GetProperty("Id")?.GetValue(i),
-                    entity.GetType().GetProperty("Id")!.GetValue(entity)));
-
-                if (item is null)
-                    return new ResponseIDB(false, "No entity to remove in table.", ErrorCode.EntityNotFound);
-
-                entities.Remove(item);
-
-                await IndexedDb
-                    .InvokeVoidAsync("putItem", _tableName, entities);
-                
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
-        }
-
-        public async Task<ResponseIDB> RemoveRangeAsync(ICollection<T>? entitiesIn)
-        {
-            try
-            {
-                if (entitiesIn is null)
-                    return new ResponseIDB(false, "Entities are null", ErrorCode.NullInput);
-
-                if (entitiesIn.Count.Equals(0))
-                    return new ResponseIDB(false, "Nothing to remove", ErrorCode.NullInput);
-
-                if (entitiesIn.First().GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
-
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
-
-                if (entities is null)
-                    return new ResponseIDB(false, "There are no entities in the table.", ErrorCode.EntityNotFound);
-
-                foreach (var itm in entitiesIn)
+                if (!string.IsNullOrWhiteSpace((string?)value))
                 {
-                    var item = entities
-                        .FirstOrDefault(i => object
-                        .Equals(i.GetType().GetProperty("Id")?.GetValue(i),
-                        itm.GetType().GetProperty("Id")?.GetValue(itm)));
-
-                    if (item is not null)
-                    {
-                        entities.Remove(item);
-                    }
+                    key = value!;
+                    return true;
                 }
 
-                await IndexedDb
-                    .InvokeVoidAsync("putItem", _tableName, entities);
-
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
-            {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
-            }
-        }
-
-        public async Task<ResponseIDB> RemoveRangeAsync(IEnumerable<T>? entitiesIn)
-        {
-            try
-            {
-                if (entitiesIn is null)
-                    return new ResponseIDB(false, "Entities are null", ErrorCode.NullInput);
-
-                if (!entitiesIn.Any())
-                    return new ResponseIDB(false, "Nothing to remove", ErrorCode.NullInput);
-
-                if (entitiesIn.First().GetType().GetProperty("Id") is null)
-                    return new ResponseIDB(false, "Entity type has not Id property.", ErrorCode.MissingIdProperty);
-
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var entities = await IndexedDb
-                    .InvokeAsync<List<T>?>("getItem", _tableName);
-
-                if (entities is null)
-                    return new ResponseIDB(false, "There are no entities in the table.", ErrorCode.EntityNotFound);
-
-                foreach (var itm in entitiesIn)
+                if (assignIfMissing)
                 {
-                    var item = entities
-                        .FirstOrDefault(i => object
-                        .Equals(i.GetType().GetProperty("Id")?.GetValue(i),
-                        itm.GetType().GetProperty("Id")?.GetValue(itm)));
-
-                    if (item is not null)
-                    {
-                        entities.Remove(item);
-                    }
+                    var id = Guid.NewGuid().ToString();
+                    property.SetValue(entity, id);
+                    key = id;
+                    return true;
                 }
 
-                await IndexedDb
-                    .InvokeVoidAsync("putItem", _tableName, entities);
+                key = null;
+                return false;
+            }
 
-                return new ResponseIDB(true);
-            }
-            catch (Exception ex)
+            if (type == typeof(Guid))
             {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
+                if (value is Guid guid && guid != Guid.Empty)
+                {
+                    key = guid.ToString();
+                    return true;
+                }
+
+                if (assignIfMissing)
+                {
+                    var id = Guid.NewGuid();
+                    property.SetValue(entity, id);
+                    key = id.ToString();
+                    return true;
+                }
+
+                key = null;
+                return false;
             }
+
+            key = value;
+            return key is not null;
         }
 
-        public async Task<ResponseIDB> DropTableAsync()
+        private static ResponseIDB Success() => new(true);
+
+        private static ResponseIDB Failure(string message, ErrorCode code) => new(false, message, code);
+
+        private static Task<ResponseIDB> Fail(string message, ErrorCode code) => Task.FromResult(Failure(message, code));
+
+        private static async Task<ResponseIDB> Guard(Func<Task<ResponseIDB>> action)
         {
             try
             {
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                await IndexedDb
-                    .InvokeAsync<bool>("removeItem", _tableName);
-
-                return new ResponseIDB(true);
+                return await action();
             }
             catch (Exception ex)
             {
-                return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
+                return Failure(ex.Message, ErrorCode.ExceptionError);
             }
         }
-        private async Task<ResponseIDB<List<string>>> GetKeysAsync()
+
+        private static async Task<ResponseIDB<TData>> Guard<TData>(Func<Task<ResponseIDB<TData>>> action) where TData : class?
         {
             try
             {
-                IndexedDb ??= await _jsRuntime
-                    .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-                var keys = await IndexedDb
-                    .InvokeAsync<List<string>>("getKeys");
-
-                return new ResponseIDB<List<string>>(keys,true);
+                return await action();
             }
             catch (Exception ex)
             {
-                return new ResponseIDB<List<string>>(null,false, ex.Message, ErrorCode.ExceptionError);
+                return new ResponseIDB<TData>(default, false, ex.Message, ErrorCode.ExceptionError);
             }
         }
     }

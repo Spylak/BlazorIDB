@@ -4,23 +4,19 @@ namespace BlazorIDB;
 
 public class BlazorIndexedDb
 {
-    private readonly IJSRuntime _jsRuntime;
-    private IJSObjectReference? IndexedDb { get; set; }
+    private readonly IndexedDbModule _module;
+
     public BlazorIndexedDb(IJSRuntime jsRuntime)
     {
-        _jsRuntime = jsRuntime;
+        _module = IndexedDbModule.For(jsRuntime);
     }
-    
+
+    /// <summary>Deletes every entity in every table.</summary>
     public async Task<ResponseIDB> ClearStoreAsync()
     {
         try
         {
-            IndexedDb ??= await _jsRuntime
-                .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-            
-            await IndexedDb
-                .InvokeAsync<bool>("clearStore");
-
+            await _module.InvokeVoidAsync("clearStore");
             return new ResponseIDB(true);
         }
         catch (Exception ex)
@@ -28,36 +24,29 @@ public class BlazorIndexedDb
             return new ResponseIDB(false, ex.Message, ErrorCode.ExceptionError);
         }
     }
-        
+
+    /// <summary>Returns the names of all tables that contain at least one entity.</summary>
     public async Task<ResponseIDB<List<string>>> GetKeysAsync()
     {
         try
         {
-            IndexedDb ??= await _jsRuntime
-                .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
-
-            var keys = await IndexedDb
-                .InvokeAsync<List<string>>("getKeys");
-
-            return new ResponseIDB<List<string>>(keys,true);
+            var keys = await _module.InvokeAsync<List<string>>("getTables");
+            return new ResponseIDB<List<string>>(keys, true);
         }
         catch (Exception ex)
         {
-            return new ResponseIDB<List<string>>(null,false, ex.Message, ErrorCode.ExceptionError);
+            return new ResponseIDB<List<string>>(null, false, ex.Message, ErrorCode.ExceptionError);
         }
     }
+
     public async Task<ResponseIDB> DropTable(string? tableName)
     {
         try
         {
             if (tableName is null)
                 return new ResponseIDB(false, "Table name doesn't exist.", ErrorCode.TableNameDoesNotExist);
-            IndexedDb ??= await _jsRuntime
-                .InvokeAsync<IJSObjectReference>("import", Constants.ImportPath);
 
-            await IndexedDb
-                .InvokeAsync<bool>("removeItem", tableName);
-
+            await _module.InvokeVoidAsync("dropTable", tableName);
             return new ResponseIDB(true);
         }
         catch (Exception ex)
