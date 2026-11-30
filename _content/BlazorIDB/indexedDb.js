@@ -1,289 +1,277 @@
-function _slicedToArray(t, n) {
-    return _arrayWithHoles(t) || _iterableToArrayLimit(t, n) || _unsupportedIterableToArray(t, n) || _nonIterableRest()
-}
-function _nonIterableRest() {
-    throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method.")
-}
-function _unsupportedIterableToArray(t, n) {
-    if (t) {
-        if ("string" == typeof t)
-            return _arrayLikeToArray(t, n);
-        var r = Object.prototype.toString.call(t).slice(8, -1);
-        return "Object" === r && t.constructor && (r = t.constructor.name),
-            "Map" === r || "Set" === r ? Array.from(t) : "Arguments" === r || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(r) ? _arrayLikeToArray(t, n) : void 0
-    }
-}
-function _arrayLikeToArray(t, n) {
-    (null == n || n > t.length) && (n = t.length);
-    for (var r = 0, e = new Array(n); r < n; r++)
-        e[r] = t[r];
-    return e
-}
-function _iterableToArrayLimit(t, n) {
-    var r = null == t ? null : "undefined" != typeof Symbol && t[Symbol.iterator] || t["@@iterator"];
-    if (null != r) {
-        var e, o, u = [], i = !0, a = !1;
-        try {
-            for (r = r.call(t); !(i = (e = r.next()).done) && (u.push(e.value),
-                !n || u.length !== n); i = !0)
-                ;
-        } catch (t) {
-            a = !0,
-                o = t
-        } finally {
-            try {
-                i || null == r.return || r.return()
-            } finally {
-                if (a)
-                    throw o
-            }
-        }
-        return u
-    }
-}
-function _arrayWithHoles(t) {
-    if (Array.isArray(t))
-        return t
-}
-function _typeof(t) {
-    return (_typeof = "function" == typeof Symbol && "symbol" == typeof Symbol.iterator ? function (t) {
-        return typeof t
-    }
-        : function (t) {
-            return t && "function" == typeof Symbol && t.constructor === Symbol && t !== Symbol.prototype ? "symbol" : typeof t
-        }
-    )(t)
-}
-!function (t, n) {
-    "object" === ("undefined" == typeof exports ? "undefined" : _typeof(exports)) && "undefined" != typeof module ? n(exports) : "function" == typeof define && define.amd ? define(["exports"], n) : n((t = "undefined" != typeof globalThis ? globalThis : t || self).idbKeyVal = {})
-}(this, (function (t) {
-    "use strict";
-    function n(t) {
-        return new Promise((function (n, r) {
-            t.oncomplete = t.onsuccess = function () {
-                return n(t.result)
-            }
-                ,
-                t.onabort = t.onerror = function () {
-                    return r(t.error)
-                }
-        }
-        ))
-    }
-    function r(t, r) {
-        var e, o = (!navigator.userAgentData && /Safari\//.test(navigator.userAgent) && !/Chrom(e|ium)\//.test(navigator.userAgent) && indexedDB.databases ? new Promise((function (t) {
-            var n = function () {
-                return indexedDB.databases().finally(t)
-            };
-            e = setInterval(n, 100),
-                n()
-        }
-        )).finally((function () {
-            return clearInterval(e)
-        }
-        )) : Promise.resolve()).then((function () {
-            var e = indexedDB.open(t);
-            return e.onupgradeneeded = function () {
-                return e.result.createObjectStore(r)
-            }
-                ,
-                n(e)
-        }
-        ));
-        return function (t, n) {
-            return o.then((function (e) {
-                return n(e.transaction(r, t).objectStore(r))
-            }
-            ))
-        }
-    }
-    var e;
-    function o() {
-        return e || (e = r("keyval-store", "keyval")),
-            e
-    }
-    function u(t, r) {
-        return t.openCursor().onsuccess = function () {
-            this.result && (r(this.result),
-                this.result.continue())
-        }
-            ,
-            n(t.transaction)
-    }
-    t.clear = function () {
-        var t = arguments.length > 0 && void 0 !== arguments[0] ? arguments[0] : o();
-        return t("readwrite", (function (t) {
-            return t.clear(),
-                n(t.transaction)
-        }
-        ))
-    }
-        ,
-        t.createStore = r,
-        t.del = function (t) {
-            var r = arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : o();
-            return r("readwrite", (function (r) {
-                return r.delete(t),
-                    n(r.transaction)
-            }
-            ))
-        }
-        ,
-        t.delMany = function (t) {
-            var r = arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : o();
-            return r("readwrite", (function (r) {
-                return t.forEach((function (t) {
-                    return r.delete(t)
-                }
-                )),
-                    n(r.transaction)
-            }
-            ))
-        }
-        ,
-        t.entries = function () {
-            var t = arguments.length > 0 && void 0 !== arguments[0] ? arguments[0] : o();
-            return t("readonly", (function (r) {
-                if (r.getAll && r.getAllKeys)
-                    return Promise.all([n(r.getAllKeys()), n(r.getAll())]).then((function (t) {
-                        var n = _slicedToArray(t, 2)
-                            , r = n[0]
-                            , e = n[1];
-                        return r.map((function (t, n) {
-                            return [t, e[n]]
-                        }
-                        ))
-                    }
-                    ));
-                var e = [];
-                return t("readonly", (function (t) {
-                    return u(t, (function (t) {
-                        return e.push([t.key, t.value])
-                    }
-                    )).then((function () {
-                        return e
-                    }
-                    ))
-                }
-                ))
-            }
-            ))
-        }
-        ,
-        t.get = function (t) {
-            var r = arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : o();
-            return r("readonly", (function (r) {
-                return n(r.get(t))
-            }
-            ))
-        }
-        ,
-        t.getMany = function (t) {
-            var r = arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : o();
-            return r("readonly", (function (r) {
-                return Promise.all(t.map((function (t) {
-                    return n(r.get(t))
-                }
-                )))
-            }
-            ))
-        }
-        ,
-        t.keys = function () {
-            var t = arguments.length > 0 && void 0 !== arguments[0] ? arguments[0] : o();
-            return t("readonly", (function (t) {
-                if (t.getAllKeys)
-                    return n(t.getAllKeys());
-                var r = [];
-                return u(t, (function (t) {
-                    return r.push(t.key)
-                }
-                )).then((function () {
-                    return r
-                }
-                ))
-            }
-            ))
-        }
-        ,
-        t.promisifyRequest = n,
-        t.set = function (t, r) {
-            var e = arguments.length > 2 && void 0 !== arguments[2] ? arguments[2] : o();
-            return e("readwrite", (function (e) {
-                return e.put(r, t),
-                    n(e.transaction)
-            }
-            ))
-        }
-        ,
-        t.setMany = function (t) {
-            var r = arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : o();
-            return r("readwrite", (function (r) {
-                return t.forEach((function (t) {
-                    return r.put(t[1], t[0])
-                }
-                )),
-                    n(r.transaction)
-            }
-            ))
-        }
-        ,
-        t.update = function (t, r) {
-            var e = arguments.length > 2 && void 0 !== arguments[2] ? arguments[2] : o();
-            return e("readwrite", (function (e) {
-                return new Promise((function (o, u) {
-                    e.get(t).onsuccess = function () {
-                        try {
-                            e.put(r(this.result), t),
-                                o(n(e.transaction))
-                        } catch (t) {
-                            u(t)
-                        }
-                    }
-                }
-                ))
-            }
-            ))
-        }
-        ,
-        t.values = function () {
-            var t = arguments.length > 0 && void 0 !== arguments[0] ? arguments[0] : o();
-            return t("readonly", (function (t) {
-                if (t.getAll)
-                    return n(t.getAll());
-                var r = [];
-                return u(t, (function (t) {
-                    return r.push(t.value)
-                }
-                )).then((function () {
-                    return r
-                }
-                ))
-            }
-            ))
-        }
-        ,
-        Object.defineProperty(t, "__esModule", {
-            value: !0
-        })
-}
-));
+// BlazorIDB storage module.
+//
+// Database "blazor-idb":
+//   entities  key: [table, id]   value: { t: table, o: insertion order, v: entity }
+//             index "order" on [t, o] so a table reads back in insertion order.
+//   meta      small flags (e.g. whether 4.x data has been migrated).
+//
+// Every exported function runs in a single transaction, so range operations are atomic
+// and concurrent calls cannot overwrite each other's changes.
 
-export function postItem(key, value) {
-    idbKeyVal.set(key, value);
+const DB_NAME = 'blazor-idb';
+const DB_VERSION = 1;
+const ENTITIES = 'entities';
+const META = 'meta';
+const ORDER_INDEX = 'order';
+
+// BlazorIDB <= 4.x stored each table as one array in idb-keyval's default store.
+const LEGACY_DB = 'keyval-store';
+const LEGACY_STORE = 'keyval';
+const LEGACY_MIGRATED = 'legacyKeyvalMigrated';
+
+const tableRange = table => IDBKeyRange.bound([table], [table, []]); // arrays sort after every id
+const orderRange = table => IDBKeyRange.bound([table, -Infinity], [table, Infinity]);
+
+let connection = null;
+
+function request(req) {
+    return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
 }
-export function putItem(key, value) {
-    idbKeyVal.update(key, val => value);
+
+function completion(tx) {
+    return new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onabort = tx.onerror = () =>
+            reject(tx.error ?? new DOMException('The transaction was aborted.', 'AbortError'));
+    });
 }
-export function removeItem(key) {
-    idbKeyVal.del(key);
+
+async function transact(db, storeNames, mode, work) {
+    const tx = db.transaction(storeNames, mode);
+    const done = completion(tx);
+    try {
+        const result = await work(tx);
+        await done;
+        return result;
+    } catch (error) {
+        done.catch(() => { });
+        try { tx.abort(); } catch { /* already committed or aborting */ }
+        throw error;
+    }
 }
-export function getItem(key) {
-    return idbKeyVal.get(key);
+
+function openDb(name, version, onUpgrade) {
+    return new Promise((resolve, reject) => {
+        const req = version === undefined ? indexedDB.open(name) : indexedDB.open(name, version);
+        req.onupgradeneeded = event => onUpgrade(req, event);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
 }
+
+function connect() {
+    connection ??= open().catch(error => {
+        connection = null;
+        throw error;
+    });
+    return connection;
+}
+
+async function open() {
+    const db = await openDb(DB_NAME, DB_VERSION, req => {
+        const upgrading = req.result;
+        if (!upgrading.objectStoreNames.contains(ENTITIES))
+            upgrading.createObjectStore(ENTITIES).createIndex(ORDER_INDEX, ['t', 'o']);
+        if (!upgrading.objectStoreNames.contains(META))
+            upgrading.createObjectStore(META);
+    });
+    db.onversionchange = () => { db.close(); connection = null; };
+    db.onclose = () => { connection = null; };
+    await migrateLegacy(db);
+    return db;
+}
+
+async function run(storeNames, mode, work) {
+    return transact(await connect(), storeNames, mode, work);
+}
+
+async function nextOrder(store, table) {
+    const cursor = await request(store.index(ORDER_INDEX).openKeyCursor(orderRange(table), 'prev'));
+    return cursor ? cursor.key[1] + 1 : 0;
+}
+
+async function tableIsEmpty(store, table) {
+    return (await request(store.count(tableRange(table)))) === 0;
+}
+
+// ---- 4.x migration -------------------------------------------------------------------------
+
+// Opens the legacy database only if it already exists (aborting the upgrade stops the browser
+// from creating an empty one). Resolves to null when it does not exist.
+async function openLegacy() {
+    try {
+        return await openDb(LEGACY_DB, undefined, req => req.transaction.abort());
+    } catch (error) {
+        if (error?.name === 'AbortError') return null;
+        throw error;
+    }
+}
+
+async function readLegacyTables() {
+    const db = await openLegacy();
+    if (!db) return [];
+    try {
+        if (!db.objectStoreNames.contains(LEGACY_STORE)) return [];
+        return await transact(db, LEGACY_STORE, 'readonly', async tx => {
+            const store = tx.objectStore(LEGACY_STORE);
+            const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
+            return keys
+                .map((key, i) => [key, values[i]])
+                .filter(([key, value]) => typeof key === 'string' && Array.isArray(value));
+        });
+    } finally {
+        db.close();
+    }
+}
+
+async function deleteLegacyTables(tables) {
+    const db = await openLegacy();
+    if (!db) return;
+    try {
+        await transact(db, LEGACY_STORE, 'readwrite', tx => {
+            const store = tx.objectStore(LEGACY_STORE);
+            tables.forEach(table => store.delete(table));
+        });
+    } finally {
+        db.close();
+    }
+}
+
+const isValidId = id => (typeof id === 'string' && id.trim() !== '') || Number.isFinite(id);
+
+const newId = () => globalThis.crypto?.randomUUID?.()
+    ?? `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+
+async function migrateLegacy(db) {
+    const done = await transact(db, META, 'readonly', tx => request(tx.objectStore(META).get(LEGACY_MIGRATED)));
+    if (done) return;
+
+    let legacy;
+    try {
+        legacy = await readLegacyTables();
+    } catch (error) {
+        // Leave the flag unset so the migration is retried next time instead of losing data.
+        console.warn('BlazorIDB: could not read 4.x data, migration will be retried.', error);
+        return;
+    }
+
+    const migrated = await transact(db, [ENTITIES, META], 'readwrite', async tx => {
+        const meta = tx.objectStore(META);
+        if (await request(meta.get(LEGACY_MIGRATED))) return []; // another tab already did it
+        const store = tx.objectStore(ENTITIES);
+        for (const [table, items] of legacy) {
+            let order = await nextOrder(store, table);
+            for (const item of items) {
+                if (item === null || typeof item !== 'object') continue;
+                let id = item.id ?? item.Id;
+                if (!isValidId(id)) item.id = id = newId();
+                store.put({ t: table, o: order++, v: item }, [table, id]);
+            }
+        }
+        meta.put(true, LEGACY_MIGRATED);
+        return legacy.map(([table]) => table);
+    });
+
+    // The data is safely committed above; removing the old copy just frees space.
+    if (migrated.length) await deleteLegacyTables(migrated).catch(() => { });
+}
+
+// ---- API used from .NET --------------------------------------------------------------------
+
+// Inserts entities. Returns null on success, or the first id that already exists (in the
+// table or twice in the batch), in which case the transaction is rolled back and nothing is written.
+export async function addItems(table, ids, items) {
+    let duplicate = null;
+    try {
+        await run(ENTITIES, 'readwrite', async tx => {
+            const store = tx.objectStore(ENTITIES);
+            let order = await nextOrder(store, table);
+            items.forEach((item, i) => {
+                const req = store.add({ t: table, o: order++, v: item }, [table, ids[i]]);
+                // A ConstraintError aborts the whole transaction; just remember which id caused it.
+                req.onerror = () => {
+                    if (req.error?.name === 'ConstraintError') duplicate ??= String(ids[i]);
+                };
+            });
+        });
+    } catch (error) {
+        if (duplicate !== null) return duplicate;
+        throw error;
+    }
+    return null;
+}
+
+// Replaces the entities that exist, keeping their position. Returns how many were found,
+// or -1 if the table has no entities at all.
+export function putItems(table, ids, items) {
+    return run(ENTITIES, 'readwrite', async tx => {
+        const store = tx.objectStore(ENTITIES);
+        const records = await Promise.all(ids.map(id => request(store.get([table, id]))));
+        let found = 0;
+        records.forEach((record, i) => {
+            if (!record) return;
+            found++;
+            store.put({ t: table, o: record.o, v: items[i] }, [table, ids[i]]);
+        });
+        return found > 0 || !(await tableIsEmpty(store, table)) ? found : -1;
+    });
+}
+
+// Deletes the entities that exist. Returns how many were found, or -1 if the table has no
+// entities at all.
+export function deleteItems(table, ids) {
+    return run(ENTITIES, 'readwrite', async tx => {
+        const store = tx.objectStore(ENTITIES);
+        const keys = await Promise.all(ids.map(id => request(store.getKey([table, id]))));
+        let found = 0;
+        keys.forEach(key => {
+            if (key === undefined) return;
+            found++;
+            store.delete(key);
+        });
+        return found > 0 || !(await tableIsEmpty(store, table)) ? found : -1;
+    });
+}
+
+export function getItem(table, id) {
+    return run(ENTITIES, 'readonly', async tx => {
+        const record = await request(tx.objectStore(ENTITIES).get([table, id]));
+        return record ? record.v : null;
+    });
+}
+
+export function getAll(table) {
+    return run(ENTITIES, 'readonly', async tx => {
+        // A primary-key range read plus an in-memory sort is cheaper than reading through the index.
+        const records = await request(tx.objectStore(ENTITIES).getAll(tableRange(table)));
+        return records.sort((a, b) => a.o - b.o).map(record => record.v);
+    });
+}
+
+export function dropTable(table) {
+    return run(ENTITIES, 'readwrite', tx => request(tx.objectStore(ENTITIES).delete(tableRange(table))));
+}
+
 export function clearStore() {
-    return idbKeyVal.clear();
+    return run(ENTITIES, 'readwrite', tx => request(tx.objectStore(ENTITIES).clear()));
 }
-export function getKeys() {
-    return idbKeyVal.keys();
+
+// Names of all tables that contain at least one entity. Jumps from table to table with the
+// cursor instead of walking every key.
+export function getTables() {
+    return run(ENTITIES, 'readonly', tx => new Promise((resolve, reject) => {
+        const tables = [];
+        const req = tx.objectStore(ENTITIES).openKeyCursor();
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+            const cursor = req.result;
+            if (!cursor) return resolve(tables);
+            const table = cursor.key[0];
+            tables.push(table);
+            cursor.continue([table, []]);
+        };
+    }));
 }
