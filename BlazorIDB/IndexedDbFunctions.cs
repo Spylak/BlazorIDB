@@ -1,5 +1,7 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.JSInterop;
 
 namespace BlazorIDB
@@ -10,6 +12,10 @@ namespace BlazorIDB
         private const string MissingIdMessage = "Entity type has not Id property.";
 
         private static readonly PropertyInfo? IdProperty = typeof(T).GetProperty("Id");
+
+        // Name of the Id property in the stored JSON (Blazor's interop serializer uses camelCase).
+        private static readonly string IdField =
+            IdProperty?.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? JsonNamingPolicy.CamelCase.ConvertName("Id");
 
         private readonly IndexedDbModule _module;
         private readonly string _tableName;
@@ -47,7 +53,7 @@ namespace BlazorIDB
                 if (!TryGetKey(entity, assignIfMissing: false, out var key))
                     return Failure("No entity to update in table.", ErrorCode.EntityNotFound);
 
-                var found = await _module.InvokeAsync<int>("putItems", _tableName, new[] { key }, new[] { entity });
+                var found = await _module.InvokeAsync<int>("putItems", _tableName, IdField, new[] { key }, new[] { entity });
 
                 return found switch
                 {
@@ -68,7 +74,8 @@ namespace BlazorIDB
         {
             var entities = await _module.InvokeAsync<List<T>?>("getAll", _tableName);
 
-            if (entities is null || entities.Count == 0)
+            // null = table does not exist (an existing but empty legacy table returns an empty list).
+            if (entities is null)
                 return new ResponseIDB<IEnumerable<T>>(null, false, NoEntitiesInTable, ErrorCode.EntityNotFound);
 
             return new ResponseIDB<IEnumerable<T>>(entities, true);
@@ -81,11 +88,14 @@ namespace BlazorIDB
 
             return Guard<T>(async () =>
             {
-                var entity = await _module.InvokeAsync<T?>("getItem", _tableName, id);
+                var lookup = await _module.InvokeAsync<ItemLookup<T>>("getItem", _tableName, IdField, id);
 
-                return entity is null
-                    ? new ResponseIDB<T>(null, false, "No entity with that id.", ErrorCode.EntityNotFound)
-                    : new ResponseIDB<T>(entity, true);
+                return lookup.Status switch
+                {
+                    < 0 => new ResponseIDB<T>(null, false, NoEntitiesInTable, ErrorCode.EntityNotFound),
+                    > 0 when lookup.Item is not null => new ResponseIDB<T>(lookup.Item, true),
+                    _ => new ResponseIDB<T>(null, false, "No entity with that id.", ErrorCode.EntityNotFound),
+                };
             });
         }
 
@@ -102,7 +112,7 @@ namespace BlazorIDB
                 if (!TryGetKey(entity, assignIfMissing: false, out var key))
                     return Failure("No entity to remove in table.", ErrorCode.EntityNotFound);
 
-                var found = await _module.InvokeAsync<int>("deleteItems", _tableName, new[] { key });
+                var found = await _module.InvokeAsync<int>("deleteItems", _tableName, IdField, new[] { key });
 
                 return found switch
                 {
@@ -184,7 +194,7 @@ namespace BlazorIDB
                     }
                 }
 
-                var found = await _module.InvokeAsync<int>("putItems", _tableName, keys, matched);
+                var found = await _module.InvokeAsync<int>("putItems", _tableName, IdField, keys, matched);
 
                 return found < 0 ? Failure(NoEntitiesInTable, ErrorCode.EntityNotFound) : Success();
             });
@@ -210,7 +220,7 @@ namespace BlazorIDB
                         keys.Add(key);
                 }
 
-                var found = await _module.InvokeAsync<int>("deleteItems", _tableName, keys);
+                var found = await _module.InvokeAsync<int>("deleteItems", _tableName, IdField, keys);
 
                 return found < 0 ? Failure(NoEntitiesInTable, ErrorCode.EntityNotFound) : Success();
             });

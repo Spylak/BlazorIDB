@@ -1,12 +1,16 @@
-// BlazorIDB storage module.
+// BlazorIDB storage module. Two storage modes, chosen in .NET at registration:
 //
-// Database "blazor-idb":
+// legacy (default) - the 4.x format: each table is one array stored under the table name in
+//   idb-keyval's default database ("keyval-store" / "keyval"). Data stays readable by 4.x.
+//
+// perEntity (opt-in) - database "blazor-idb":
 //   entities  key: [table, id]   value: { t: table, o: insertion order, v: entity }
 //             index "order" on [t, o] so a table reads back in insertion order.
 //   meta      small flags (e.g. whether 4.x data has been migrated).
 //
-// Every exported function runs in a single transaction, so range operations are atomic
-// and concurrent calls cannot overwrite each other's changes.
+// In both modes every exported function runs in a single transaction, so range operations are
+// atomic and concurrent calls cannot overwrite each other's changes. Both namespaces expose the
+// same functions with the same signatures and return conventions.
 
 const DB_NAME = 'blazor-idb';
 const DB_VERSION = 1;
@@ -179,99 +183,211 @@ async function migrateLegacy(db) {
     if (migrated.length) await deleteLegacyTables(migrated).catch(() => { });
 }
 
-// ---- API used from .NET --------------------------------------------------------------------
+// ---- Per-entity storage --------------------------------------------------------------------
 
-// Inserts entities. Returns null on success, or the first id that already exists (in the
-// table or twice in the batch), in which case the transaction is rolled back and nothing is written.
-export async function addItems(table, ids, items) {
-    let duplicate = null;
-    try {
-        await run(ENTITIES, 'readwrite', async tx => {
-            const store = tx.objectStore(ENTITIES);
-            let order = await nextOrder(store, table);
-            items.forEach((item, i) => {
-                const req = store.add({ t: table, o: order++, v: item }, [table, ids[i]]);
-                // A ConstraintError aborts the whole transaction; just remember which id caused it.
-                req.onerror = () => {
-                    if (req.error?.name === 'ConstraintError') duplicate ??= String(ids[i]);
-                };
+export const perEntity = {
+    // Inserts entities. Returns null on success, or the first id that already exists (in the
+    // table or twice in the batch), in which case the transaction is rolled back and nothing is written.
+    async addItems(table, ids, items) {
+        let duplicate = null;
+        try {
+            await run(ENTITIES, 'readwrite', async tx => {
+                const store = tx.objectStore(ENTITIES);
+                let order = await nextOrder(store, table);
+                items.forEach((item, i) => {
+                    const req = store.add({ t: table, o: order++, v: item }, [table, ids[i]]);
+                    // A ConstraintError aborts the whole transaction; just remember which id caused it.
+                    req.onerror = () => {
+                        if (req.error?.name === 'ConstraintError') duplicate ??= String(ids[i]);
+                    };
+                });
             });
+        } catch (error) {
+            if (duplicate !== null) return duplicate;
+            throw error;
+        }
+        return null;
+    },
+
+    // Replaces the entities that exist, keeping their position. Returns how many were found,
+    // or -1 if the table has no entities at all.
+    putItems(table, idField, ids, items) {
+        return run(ENTITIES, 'readwrite', async tx => {
+            const store = tx.objectStore(ENTITIES);
+            const records = await Promise.all(ids.map(id => request(store.get([table, id]))));
+            let found = 0;
+            records.forEach((record, i) => {
+                if (!record) return;
+                found++;
+                store.put({ t: table, o: record.o, v: items[i] }, [table, ids[i]]);
+            });
+            return found > 0 || !(await tableIsEmpty(store, table)) ? found : -1;
         });
-    } catch (error) {
-        if (duplicate !== null) return duplicate;
+    },
+
+    // Deletes the entities that exist. Returns how many were found, or -1 if the table has no
+    // entities at all.
+    deleteItems(table, idField, ids) {
+        return run(ENTITIES, 'readwrite', async tx => {
+            const store = tx.objectStore(ENTITIES);
+            const keys = await Promise.all(ids.map(id => request(store.getKey([table, id]))));
+            let found = 0;
+            keys.forEach(key => {
+                if (key === undefined) return;
+                found++;
+                store.delete(key);
+            });
+            return found > 0 || !(await tableIsEmpty(store, table)) ? found : -1;
+        });
+    },
+
+    // Returns { status, item }: status 1 = found, 0 = not found, -1 = table has no entities.
+    getItem(table, idField, id) {
+        return run(ENTITIES, 'readonly', async tx => {
+            const store = tx.objectStore(ENTITIES);
+            const record = await request(store.get([table, id]));
+            if (record) return { status: 1, item: record.v };
+            return { status: (await tableIsEmpty(store, table)) ? -1 : 0, item: null };
+        });
+    },
+
+    // Entities in insertion order, or null if the table has none.
+    getAll(table) {
+        return run(ENTITIES, 'readonly', async tx => {
+            // A primary-key range read plus an in-memory sort is cheaper than reading through the index.
+            const records = await request(tx.objectStore(ENTITIES).getAll(tableRange(table)));
+            return records.length ? records.sort((a, b) => a.o - b.o).map(record => record.v) : null;
+        });
+    },
+
+    dropTable(table) {
+        return run(ENTITIES, 'readwrite', tx => request(tx.objectStore(ENTITIES).delete(tableRange(table))));
+    },
+
+    clearStore() {
+        return run(ENTITIES, 'readwrite', tx => request(tx.objectStore(ENTITIES).clear()));
+    },
+
+    // Names of all tables that contain at least one entity. Jumps from table to table with the
+    // cursor instead of walking every key.
+    getTables() {
+        return run(ENTITIES, 'readonly', tx => new Promise((resolve, reject) => {
+            const tables = [];
+            const req = tx.objectStore(ENTITIES).openKeyCursor();
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const cursor = req.result;
+                if (!cursor) return resolve(tables);
+                const table = cursor.key[0];
+                tables.push(table);
+                cursor.continue([table, []]);
+            };
+        }));
+    },
+};
+
+// ---- Legacy (4.x format) storage -------------------------------------------------------------
+//
+// Same data layout and semantics as 4.x (duplicates allowed, an update moves the entity to the
+// end, first match wins), but the read-modify-write now happens inside one IndexedDB transaction
+// in JS: only the affected entities cross the .NET interop boundary, and concurrent calls can no
+// longer lose each other's writes.
+
+let legacyConnection = null;
+
+function legacyDb() {
+    legacyConnection ??= openDb(LEGACY_DB, undefined, req => {
+        if (!req.result.objectStoreNames.contains(LEGACY_STORE)) req.result.createObjectStore(LEGACY_STORE);
+    }).then(db => {
+        db.onversionchange = () => { db.close(); legacyConnection = null; };
+        db.onclose = () => { legacyConnection = null; };
+        return db;
+    }).catch(error => {
+        legacyConnection = null;
         throw error;
-    }
-    return null;
+    });
+    return legacyConnection;
 }
 
-// Replaces the entities that exist, keeping their position. Returns how many were found,
-// or -1 if the table has no entities at all.
-export function putItems(table, ids, items) {
-    return run(ENTITIES, 'readwrite', async tx => {
-        const store = tx.objectStore(ENTITIES);
-        const records = await Promise.all(ids.map(id => request(store.get([table, id]))));
-        let found = 0;
-        records.forEach((record, i) => {
-            if (!record) return;
-            found++;
-            store.put({ t: table, o: record.o, v: items[i] }, [table, ids[i]]);
+async function legacyRun(mode, work) {
+    return transact(await legacyDb(), LEGACY_STORE, mode, tx => work(tx.objectStore(LEGACY_STORE)));
+}
+
+const indexOfId = (list, idField, id) => list.findIndex(entity => entity?.[idField] === id);
+
+export const legacy = {
+    // Appends entities (duplicate ids are allowed, as in 4.x). Always returns null.
+    addItems(table, ids, items) {
+        return legacyRun('readwrite', async store => {
+            const list = (await request(store.get(table))) ?? [];
+            for (const item of items) list.push(item);
+            store.put(list, table);
+            return null;
         });
-        return found > 0 || !(await tableIsEmpty(store, table)) ? found : -1;
-    });
-}
+    },
 
-// Deletes the entities that exist. Returns how many were found, or -1 if the table has no
-// entities at all.
-export function deleteItems(table, ids) {
-    return run(ENTITIES, 'readwrite', async tx => {
-        const store = tx.objectStore(ENTITIES);
-        const keys = await Promise.all(ids.map(id => request(store.getKey([table, id]))));
-        let found = 0;
-        keys.forEach(key => {
-            if (key === undefined) return;
-            found++;
-            store.delete(key);
+    // For each entity: removes the first entity with the same id and appends the new one.
+    // Returns how many were found, or -1 if the table does not exist.
+    putItems(table, idField, ids, items) {
+        return legacyRun('readwrite', async store => {
+            const list = await request(store.get(table));
+            if (list === undefined) return -1;
+            let found = 0;
+            ids.forEach((id, i) => {
+                const index = indexOfId(list, idField, id);
+                if (index < 0) return;
+                list.splice(index, 1);
+                list.push(items[i]);
+                found++;
+            });
+            if (found > 0) store.put(list, table);
+            return found;
         });
-        return found > 0 || !(await tableIsEmpty(store, table)) ? found : -1;
-    });
-}
+    },
 
-export function getItem(table, id) {
-    return run(ENTITIES, 'readonly', async tx => {
-        const record = await request(tx.objectStore(ENTITIES).get([table, id]));
-        return record ? record.v : null;
-    });
-}
+    // Removes the first entity with each id. Returns how many were found, or -1 if the table
+    // does not exist.
+    deleteItems(table, idField, ids) {
+        return legacyRun('readwrite', async store => {
+            const list = await request(store.get(table));
+            if (list === undefined) return -1;
+            let found = 0;
+            for (const id of ids) {
+                const index = indexOfId(list, idField, id);
+                if (index < 0) continue;
+                list.splice(index, 1);
+                found++;
+            }
+            if (found > 0) store.put(list, table);
+            return found;
+        });
+    },
 
-export function getAll(table) {
-    return run(ENTITIES, 'readonly', async tx => {
-        // A primary-key range read plus an in-memory sort is cheaper than reading through the index.
-        const records = await request(tx.objectStore(ENTITIES).getAll(tableRange(table)));
-        return records.sort((a, b) => a.o - b.o).map(record => record.v);
-    });
-}
+    // Returns { status, item }: status 1 = found, 0 = not found, -1 = table does not exist.
+    getItem(table, idField, id) {
+        return legacyRun('readonly', async store => {
+            const list = await request(store.get(table));
+            if (list === undefined) return { status: -1, item: null };
+            const index = indexOfId(list, idField, id);
+            return index < 0 ? { status: 0, item: null } : { status: 1, item: list[index] };
+        });
+    },
 
-export function dropTable(table) {
-    return run(ENTITIES, 'readwrite', tx => request(tx.objectStore(ENTITIES).delete(tableRange(table))));
-}
+    // The table's entities (possibly empty), or null if the table does not exist.
+    getAll(table) {
+        return legacyRun('readonly', async store => (await request(store.get(table))) ?? null);
+    },
 
-export function clearStore() {
-    return run(ENTITIES, 'readwrite', tx => request(tx.objectStore(ENTITIES).clear()));
-}
+    dropTable(table) {
+        return legacyRun('readwrite', store => request(store.delete(table)));
+    },
 
-// Names of all tables that contain at least one entity. Jumps from table to table with the
-// cursor instead of walking every key.
-export function getTables() {
-    return run(ENTITIES, 'readonly', tx => new Promise((resolve, reject) => {
-        const tables = [];
-        const req = tx.objectStore(ENTITIES).openKeyCursor();
-        req.onerror = () => reject(req.error);
-        req.onsuccess = () => {
-            const cursor = req.result;
-            if (!cursor) return resolve(tables);
-            const table = cursor.key[0];
-            tables.push(table);
-            cursor.continue([table, []]);
-        };
-    }));
-}
+    clearStore() {
+        return legacyRun('readwrite', store => request(store.clear()));
+    },
+
+    // All keys in the store, i.e. every table name (including tables that are empty).
+    getTables() {
+        return legacyRun('readonly', store => request(store.getAllKeys()));
+    },
+};
