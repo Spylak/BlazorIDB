@@ -14,24 +14,40 @@ internal sealed class IndexedDbModule
 
     private readonly IJSRuntime _jsRuntime;
     private Task<IJSObjectReference>? _module;
+    private StorageMode? _configuredMode;
+
+    /// <summary>Storage used by every table on this runtime. Legacy unless configured at registration.</summary>
+    public StorageMode Mode => _configuredMode ?? StorageMode.Legacy;
 
     private IndexedDbModule(IJSRuntime jsRuntime) => _jsRuntime = jsRuntime;
 
     public static IndexedDbModule For(IJSRuntime jsRuntime) =>
         Modules.GetValue(jsRuntime, static js => new IndexedDbModule(js));
 
+    public void Configure(StorageMode mode)
+    {
+        if (_configuredMode is { } existing && existing != mode)
+            throw new InvalidOperationException(
+                $"BlazorIDB is already configured with StorageMode.{existing}; one storage mode applies to the whole app.");
+        _configuredMode = mode;
+    }
+
     public async ValueTask<TValue> InvokeAsync<[DynamicallyAccessedMembers(JsonSerialized)] TValue>(
         string identifier, params object?[] args)
     {
         var module = await GetModuleAsync();
-        return await module.InvokeAsync<TValue>(identifier, args);
+        return await module.InvokeAsync<TValue>(Qualify(identifier), args);
     }
 
     public async ValueTask InvokeVoidAsync(string identifier, params object?[] args)
     {
         var module = await GetModuleAsync();
-        await module.InvokeVoidAsync(identifier, args);
+        await module.InvokeVoidAsync(Qualify(identifier), args);
     }
+
+    // The JS module exports one namespace per storage mode with identical functions.
+    private string Qualify(string identifier) =>
+        (Mode == StorageMode.PerEntity ? "perEntity." : "legacy.") + identifier;
 
     private async Task<IJSObjectReference> GetModuleAsync()
     {
